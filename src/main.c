@@ -26,7 +26,7 @@ extern INT WINAPI GdipDeleteGraphics (PVOID graphics);
 extern INT WINAPI GdipSetSmoothingMode (PVOID graphics, INT mode);
 extern INT WINAPI GdipSetPixelOffsetMode (PVOID graphics, INT mode);
 extern INT WINAPI GdipSetTextRenderingHint (PVOID graphics, INT hint);
-extern INT WINAPI GdipClear (PVOID graphics, ULONG argb);
+extern INT WINAPI GdipGraphicsClear (PVOID graphics, ULONG argb);
 extern INT WINAPI GdipCreateSolidFill (ULONG argb, PVOID *brush);
 extern INT WINAPI GdipDeleteBrush (PVOID brush);
 extern INT WINAPI GdipCreatePath (INT fill_mode, PVOID *path);
@@ -832,7 +832,7 @@ HICON _app_iconcreate (
 			GdipSetSmoothingMode (graphics, GDIP_SMOOTHING_HIGHQUALITY);
 			GdipSetPixelOffsetMode (graphics, GDIP_PIXELOFFSET_HIGHQUALITY);
 			GdipSetTextRenderingHint (graphics, GDIP_TEXTHINT_ANTIALIAS_GRIDFIT);
-			GdipClear (graphics, 0); // fully transparent
+			GdipGraphicsClear (graphics, 0); // fully transparent
 
 			if (show_bg)
 			{
