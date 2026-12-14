@@ -705,7 +705,7 @@ HICON _app_iconcreate (
 
 	is_transparent = _r_config_getboolean (L"TrayUseTransparency", FALSE, NULL);
 	is_border = _r_config_getboolean (L"TrayShowBorder", FALSE, NULL);
-	is_round = _r_config_getboolean (L"TrayRoundCorners", TRUE, NULL);
+	is_round = _r_config_getboolean (L"TrayRoundCorners", FALSE, NULL);
 
 	if (percent == 0)
 	{
@@ -740,7 +740,7 @@ HICON _app_iconcreate (
 	prev_font = SelectObject (config.hdc, config.hfont);
 	prev_mode = SetBkMode (config.hdc, TRANSPARENT);
 
-	_app_drawbackground (config.hdc, bg_color, is_border ? text_color : bg_color, is_transparent ? text_color : bg_color, &config.icon_size, is_round);
+	_app_drawbackground (config.hdc, bg_color, is_border ? text_color : bg_color, is_transparent ? text_color : bg_color, &config.icon_size, FALSE);
 
 	_r_dc_drawtext (NULL, config.hdc, &sr, &config.icon_size, 0, 0, DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX, text_color);
 
@@ -754,7 +754,7 @@ HICON _app_iconcreate (
 	prev_font = SelectObject (config.hdc_mask, config.hfont);
 	prev_mode = SetBkMode (config.hdc_mask, TRANSPARENT);
 
-	_app_drawbackground (config.hdc_mask, TRAY_COLOR_WHITE, is_border ? TRAY_COLOR_BLACK : TRAY_COLOR_WHITE, is_transparent ? TRAY_COLOR_WHITE : TRAY_COLOR_BLACK, &config.icon_size, is_round);
+	_app_drawbackground (config.hdc_mask, TRAY_COLOR_WHITE, is_border ? TRAY_COLOR_BLACK : TRAY_COLOR_WHITE, is_transparent ? TRAY_COLOR_WHITE : TRAY_COLOR_BLACK, &config.icon_size, FALSE);
 
 	_r_dc_drawtext (NULL, config.hdc_mask, &sr, &config.icon_size, 0, 0, DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX, TRAY_COLOR_BLACK);
 
