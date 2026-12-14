@@ -636,15 +636,15 @@ VOID _app_fontinit (
 {
 	RtlZeroMemory (logfont, sizeof (LOGFONT));
 
-	_r_str_copy (logfont->lfFaceName, LF_FACESIZE, L"Lucida Console");
+	_r_str_copy (logfont->lfFaceName, LF_FACESIZE, L"Segoe UI");
 
-	logfont->lfHeight = _r_dc_fontsizetoheight (8, dpi_value);
+	logfont->lfHeight = _r_dc_fontsizetoheight (9, dpi_value);
 	logfont->lfWeight = FW_NORMAL;
 
 	_r_config_getfont (L"TrayFont", logfont, dpi_value, NULL);
 
 	logfont->lfCharSet = DEFAULT_CHARSET;
-	logfont->lfQuality = _r_config_getboolean (L"TrayUseAntialiasing", FALSE, NULL) ? CLEARTYPE_QUALITY : NONANTIALIASED_QUALITY;
+	logfont->lfQuality = _r_config_getboolean (L"TrayUseAntialiasing", TRUE, NULL) ? CLEARTYPE_QUALITY : NONANTIALIASED_QUALITY;
 }
 
 VOID _app_drawbackground (
@@ -705,7 +705,7 @@ HICON _app_iconcreate (
 
 	is_transparent = _r_config_getboolean (L"TrayUseTransparency", FALSE, NULL);
 	is_border = _r_config_getboolean (L"TrayShowBorder", FALSE, NULL);
-	is_round = _r_config_getboolean (L"TrayRoundCorners", FALSE, NULL);
+	is_round = _r_config_getboolean (L"TrayRoundCorners", TRUE, NULL);
 
 	if (percent == 0)
 	{
@@ -730,8 +730,8 @@ HICON _app_iconcreate (
 		}
 	}
 
-	// set tray text
-	_r_str_fromulong (icon_text, RTL_NUMBER_OF (icon_text), percent);
+	// set tray text: show free memory percentage (100 - used), color logic unchanged
+	_r_str_fromulong (icon_text, RTL_NUMBER_OF (icon_text), 100 - percent);
 
 	_r_obj_initializestringref (&sr, icon_text);
 
