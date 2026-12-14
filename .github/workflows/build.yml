@@ -1,0 +1,79 @@
+name: Build Mem Reduct 3.5.2-CloudFlash
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64, ARM64]
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Locate VS2026 vcvarsall
+        id: vs
+        shell: pwsh
+        run: |
+          $roots = @(
+            "${env:ProgramFiles}\Microsoft Visual Studio\18",
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\18"
+          )
+          $vc = $null
+          foreach ($r in $roots) {
+            if (Test-Path $r) {
+              $f = Get-ChildItem -Path $r -Recurse -Filter vcvarsall.bat -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($f) { $vc = $f.FullName; break }
+            }
+          }
+          if (-not $vc) { throw "VS2026 vcvarsall.bat not found" }
+          Write-Output "Found: $vc"
+          "vcvars=$vc" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build (${{ matrix.platform }})
+        shell: cmd
+        run: |
+          call "${{ steps.vs.outputs.vcvars }}" x64
+          msbuild memreduct.sln /p:Configuration=Release /p:Platform=${{ matrix.platform }} /verbosity:minimal /m
+          if %ERRORLEVEL% neq 0 exit /b %ERRORLEVEL%
+
+      - name: Collect artifact
+        shell: pwsh
+        run: |
+          $plat = '${{ matrix.platform }}'
+          Write-Output "Bin tree:"
+          Get-ChildItem -Path bin -Recurse -File | Select-Object FullName, Length
+
+          $exe = Get-ChildItem -Path bin -Recurse -Filter memreduct.exe -ErrorAction SilentlyContinue
+          if (-not $exe) { throw "memreduct.exe not found for $plat" }
+          # pick the one matching platform folder
+          if ($plat -eq 'x64') {
+            $pick = $exe | Where-Object { $_.FullName -match '\\64\\' } | Select-Object -First 1
+          } else {
+            $pick = $exe | Where-Object { $_.FullName -match '\\arm64\\' } | Select-Object -First 1
+          }
+          if (-not $pick) { $pick = $exe | Select-Object -First 1 }
+
+          $out = "artifacts\$plat"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item $pick.FullName "$out\memreduct.exe"
+          Copy-Item bin\memreduct.lng "$out\memreduct.lng" -ErrorAction SilentlyContinue
+          if (Test-Path bin\i18n) { Copy-Item bin\i18n "$out\i18n" -Recurse -Force }
+          Write-Output "Packed $($pick.FullName)"
+          Get-ChildItem $out -Recurse | Select-Object FullName, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: memreduct-3.5.2-CloudFlash-${{ matrix.platform }}
+          path: artifacts/${{ matrix.platform }}/*
+          if-no-files-found: error
