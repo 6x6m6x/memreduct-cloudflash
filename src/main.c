@@ -778,7 +778,7 @@ HICON _app_iconcreate (
 	PVOID bits = NULL, blob = NULL;
 	PVOID graphics = NULL, path = NULL, bg_brush = NULL, num_brush = NULL, font = NULL, format = NULL;
 	LOGFONTW logfont = {0};
-	float d, margin, radius, corner;
+	float d, margin, corner;
 	RECT_F_C rect_f;
 
 	if (percent == 0)
@@ -948,6 +948,148 @@ HICON _app_iconcreate (
 	ReleaseDC (NULL, hdc_screen);
 
 	return hicon;
+}
+
+VOID _app_iconredraw (
+	_In_opt_ HWND hwnd
+)
+{
+	config.ms_prev = 0;
+
+	if (hwnd)
+		_app_timercallback (hwnd, 0, UID, 0);
+}
+
+VOID CALLBACK _app_timercallback (
+	_In_ HWND hwnd,
+	_In_ UINT msg,
+	_In_ UINT_PTR id_event,
+	_In_ ULONG time
+)
+{
+	R_MEMORY_INFO mem_info;
+	WCHAR buffer[0x80], pagefile_percent[32];
+	HICON hicon = NULL;
+	LONG64 timestamp;
+	ULONG percent;
+	BOOLEAN is_clean = FALSE;
+
+	if (id_event != UID)
+		return;
+
+	if (cleanup_thread && WaitForSingleObject (cleanup_thread, 0) == WAIT_OBJECT_0)
+	{
+		CLEANUP_JOB job = cleanup_job;
+
+		CloseHandle (cleanup_thread);
+		cleanup_thread = NULL;
+
+		_r_ctrl_enable (hwnd, IDC_CLEAN, TRUE);
+		_app_memoryclean_report (hwnd, &job);
+	}
+
+	_app_getmemoryinfo (&mem_info);
+
+	// autocleanup functional
+	if (!cleanup_thread && !cleanup_confirming && _r_sys_iselevated ())
+	{
+		if (_r_config_getboolean (L"AutoreductEnable", FALSE, NULL))
+		{
+			if (mem_info.physical_memory.percent >= _app_getlimitvalue ())
+			{
+				// cooldown prevents cleaning loop when memory usage stays above the limit (issue #191)
+				timestamp = _r_unixtime_now () - _r_config_getlong64 (L"StatisticLastReduct", 0, NULL);
+
+				if (timestamp >= AUTOREDUCT_COOLDOWN)
+					is_clean = TRUE;
+			}
+		}
+
+		if (!is_clean && _r_config_getboolean (L"AutoreductIntervalEnable", FALSE, NULL))
+			is_clean = _app_isintervaldue ();
+
+		if (is_clean)
+			_app_memoryclean (hwnd, SOURCE_AUTO, 0);
+	}
+
+	// check previous percent to prevent icon redraw
+	if (!config.ms_prev || config.ms_prev != mem_info.physical_memory.percent)
+	{
+		config.ms_prev = mem_info.physical_memory.percent; // store last percentage value (required!)
+
+		hicon = _app_iconcreate (config.ms_prev);
+	}
+
+	if (mem_info.page_file.total_bytes)
+		_r_str_printf (pagefile_percent, RTL_NUMBER_OF (pagefile_percent), L"%" TEXT (PR_DOUBLE) L"%%", mem_info.page_file.percent_f);
+	else
+		_r_str_copy (pagefile_percent, RTL_NUMBER_OF (pagefile_percent), L"\u2014");
+
+	_r_tray_setinfoformat (
+		hwnd,
+		&GUID_TrayIcon,
+		hicon,
+		L"%s: %" TEXT (PR_DOUBLE) L"%%\r\n%s: %s\r\n%s: %" TEXT (PR_DOUBLE) L"%%",
+		_r_locale_getstring (IDS_GROUP_1),
+		mem_info.physical_memory.percent_f,
+		_r_locale_getstring (IDS_GROUP_2),
+		pagefile_percent,
+		_r_locale_getstring (IDS_GROUP_3),
+		mem_info.system_cache.percent_f
+	);
+
+	if (!_r_wnd_isvisible (hwnd, FALSE))
+		return;
+
+	// set item lparam information
+	for (INT i = 0; i < _r_listview_getitemcount (hwnd, IDC_LISTVIEW); i++)
+	{
+		if (i < 3)
+		{
+			percent = mem_info.physical_memory.percent;
+		}
+		else if (i < 6)
+		{
+			percent = mem_info.page_file.percent;
+		}
+		else if (i < 9)
+		{
+			percent = mem_info.system_cache.percent;
+		}
+
+		_r_listview_setitem (hwnd, IDC_LISTVIEW, i, 0, NULL, I_DEFAULT, I_DEFAULT, (LPARAM)percent);
+	}
+
+	// physical memory
+	_r_str_printf (buffer, RTL_NUMBER_OF (buffer), L"%" TEXT (PR_DOUBLE) L"%%", mem_info.physical_memory.percent_f);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 0, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.physical_memory.free_bytes);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 1, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.physical_memory.total_bytes);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 2, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	// pagefile
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 3, 1, pagefile_percent, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.page_file.free_bytes);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 4, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.page_file.total_bytes);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 5, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	// system cache
+	_r_str_printf (buffer, RTL_NUMBER_OF (buffer), L"%" TEXT (PR_DOUBLE) L"%%", mem_info.system_cache.percent_f);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 6, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.system_cache.free_bytes);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 7, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.system_cache.total_bytes);
+	_r_listview_setitem (hwnd, IDC_LISTVIEW, 8, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
+
+	_r_listview_redraw (hwnd, IDC_LISTVIEW);
 }
 
 VOID _app_iconinit (
