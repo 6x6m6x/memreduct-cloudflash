@@ -23,7 +23,6 @@ typedef struct _CLEANUP_JOB
 static CLEANUP_JOB cleanup_job;
 static HANDLE cleanup_thread;
 static BOOLEAN cleanup_confirming;
-static BOOLEAN cleanup_exit_pending;
 static ULONGLONG interval_start;
 static BOOLEAN interval_clock_ready;
 static ULONG quiet_clean_mask;
@@ -802,13 +801,6 @@ VOID CALLBACK _app_timercallback (
 
 		CloseHandle (cleanup_thread);
 		cleanup_thread = NULL;
-
-		if (cleanup_exit_pending)
-		{
-			_app_recordcleanup ();
-			DestroyWindow (hwnd);
-			return;
-		}
 
 		_r_ctrl_enable (hwnd, IDC_CLEAN, TRUE);
 		_app_memoryclean_report (hwnd, &job);
@@ -2610,11 +2602,7 @@ INT_PTR CALLBACK DlgProc (
 				case IDM_EXIT:
 				case IDM_TRAY_EXIT:
 				{
-					if (cleanup_thread)
-						cleanup_exit_pending = TRUE;
-					else
-						DestroyWindow (hwnd);
-
+					DestroyWindow (hwnd);
 					break;
 				}
 
