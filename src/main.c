@@ -950,16 +950,6 @@ HICON _app_iconcreate (
 	return hicon;
 }
 
-VOID _app_iconredraw (
-	_In_opt_ HWND hwnd
-)
-{
-	config.ms_prev = 0;
-
-	if (hwnd)
-		_app_timercallback (hwnd, 0, UID, 0);
-}
-
 VOID CALLBACK _app_timercallback (
 	_In_ HWND hwnd,
 	_In_ UINT msg,
@@ -1090,6 +1080,16 @@ VOID CALLBACK _app_timercallback (
 	_r_listview_setitem (hwnd, IDC_LISTVIEW, 8, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
 
 	_r_listview_redraw (hwnd, IDC_LISTVIEW);
+}
+
+VOID _app_iconredraw (
+	_In_opt_ HWND hwnd
+)
+{
+	config.ms_prev = 0;
+
+	if (hwnd)
+		_app_timercallback (hwnd, 0, UID, 0);
 }
 
 VOID _app_iconinit (
