@@ -2314,7 +2314,7 @@ INT_PTR CALLBACK DlgProc (
 						);
 					}
 
-					_r_menu_popup (hsubmenu, hwnd, NULL, 0);
+					_r_menu_popup (hsubmenu, hwnd, NULL, 1);
 
 					DestroyMenu (hmenu);
 
