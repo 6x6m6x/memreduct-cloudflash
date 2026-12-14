@@ -9,6 +9,81 @@
 #include "resource.h"
 #include "public_sdk.h"
 
+// ---- GDI+ Flat API declarations (pure C, links gdiplus.lib) ----
+typedef struct _GDIP_STARTUP_INPUT_C {
+	INT32 GdiplusVersion;
+	PVOID DebugEventCallback;
+	BOOL SuppressBackgroundThread;
+	BOOL SuppressExternalCodecs;
+} GDIP_STARTUP_INPUT_C;
+
+typedef struct _RECT_F_C { float X, Y, Width, Height; } RECT_F_C;
+
+extern INT WINAPI GdiplusStartup (ULONG_PTR *token, const GDIP_STARTUP_INPUT_C *input, PVOID output);
+extern VOID WINAPI GdiplusShutdown (ULONG_PTR token);
+extern INT WINAPI GdipCreateFromHDC (HDC hdc, PVOID *graphics);
+extern INT WINAPI GdipDeleteGraphics (PVOID graphics);
+extern INT WINAPI GdipSetSmoothingMode (PVOID graphics, INT mode);
+extern INT WINAPI GdipSetPixelOffsetMode (PVOID graphics, INT mode);
+extern INT WINAPI GdipSetTextRenderingHint (PVOID graphics, INT hint);
+extern INT WINAPI GdipClear (PVOID graphics, ULONG argb);
+extern INT WINAPI GdipCreateSolidFill (ULONG argb, PVOID *brush);
+extern INT WINAPI GdipDeleteBrush (PVOID brush);
+extern INT WINAPI GdipCreatePath (INT fill_mode, PVOID *path);
+extern INT WINAPI GdipAddPathArc (PVOID path, float x, float y, float w, float h, float start, float sweep);
+extern INT WINAPI GdipClosePathFigure (PVOID path);
+extern INT WINAPI GdipFillPath (PVOID graphics, PVOID brush, PVOID path);
+extern INT WINAPI GdipDeletePath (PVOID path);
+extern INT WINAPI GdipCreateFontFromLogfontW (HDC hdc, const LOGFONTW *logfont, PVOID *font);
+extern INT WINAPI GdipDeleteFont (PVOID font);
+extern INT WINAPI GdipCreateStringFormat (INT attrs, LANGID lang, PVOID *format);
+extern INT WINAPI GdipSetStringFormatAlign (PVOID format, INT align);
+extern INT WINAPI GdipSetStringFormatLineAlign (PVOID format, INT align);
+extern INT WINAPI GdipDeleteStringFormat (PVOID format);
+extern INT WINAPI GdipDrawString (PVOID graphics, const WCHAR *text, INT len, PVOID font, const RECT_F_C *rect, PVOID format, PVOID brush);
+
+#define GDIP_OK 0
+#define GDIP_SMOOTHING_HIGHQUALITY 4
+#define GDIP_PIXELOFFSET_HIGHQUALITY 2
+#define GDIP_TEXTHINT_ANTIALIAS_GRIDFIT 5
+#define GDIP_ALIGN_CENTER 1
+#define GDIP_FILLMODE_ALTERNATE 0
+#define GDIP_COLORREF_TO_ARGB(c) (0xFF000000UL | (((ULONG)(c) & 0xFF) << 16) | ((ULONG)(c) & 0xFF00) | (((ULONG)(c) >> 16) & 0xFF))
+
+static ULONG_PTR g_gdiplus_token = 0;
+static BOOLEAN g_gdiplus_ready = FALSE;
+
+// smooth green->amber->orange->red gradient by USED percent (free = 100-used)
+static COLORREF _app_icon_gradient_color (ULONG used)
+{
+	ULONG r, g, b;
+	float t;
+
+	if (used <= 50)
+	{
+		t = (float)used / 50.0f;
+		r = (ULONG)(76 + (255 - 76) * t);
+		g = (ULONG)(175 + (193 - 175) * t);
+		b = (ULONG)(80 + (7 - 80) * t);
+	}
+	else if (used <= 80)
+	{
+		t = (float)(used - 50) / 30.0f;
+		r = (ULONG)(255 + (235 - 255) * t);
+		g = (ULONG)(193 + (100 - 193) * t);
+		b = (ULONG)(7 + (25 - 7) * t);
+	}
+	else
+	{
+		t = (float)(used - 80) / 20.0f;
+		r = (ULONG)(235 + (220 - 235) * t);
+		g = (ULONG)(100 + (30 - 100) * t);
+		b = (ULONG)(25 + (30 - 25) * t);
+	}
+
+	return RGB (r, g, b);
+}
+
 STATIC_DATA config = {0};
 
 typedef struct _CLEANUP_JOB
@@ -692,232 +767,187 @@ HICON _app_iconcreate (
 
 	R_MEMORY_INFO mem_info;
 	WCHAR icon_text[0x08];
+	ULONG dim, row_bytes, and_row, total, i;
 	ICONINFO ii = {0};
-	R_STRINGREF sr;
-	HGDIOBJ prev_bmp, prev_font;
-	HICON hicon_new;
-	COLORREF bg_color, text_color;
-	INT prev_mode;
-	BOOLEAN is_border, is_round, is_transparent, has_danger;
-
-	text_color = _r_config_getulong (L"TrayColorText", TRAY_COLOR_TEXT, NULL);
-	bg_color = _r_config_getulong (L"TrayColorBg", TRAY_COLOR_BG, NULL);
-
-	is_transparent = _r_config_getboolean (L"TrayUseTransparency", FALSE, NULL);
-	is_border = _r_config_getboolean (L"TrayShowBorder", FALSE, NULL);
-	is_round = _r_config_getboolean (L"TrayRoundCorners", FALSE, NULL);
+	HICON hicon_new = NULL;
+	COLORREF status_color;
+	BOOLEAN show_bg;
+	BITMAPINFOHEADER bi = {0};
+	HDC hdc_screen, hdc_mem;
+	HBITMAP hbm;
+	PVOID bits = NULL, blob = NULL;
+	PVOID graphics = NULL, path = NULL, bg_brush = NULL, num_brush = NULL, font = NULL, format = NULL;
+	LOGFONTW logfont = {0};
+	float d, margin, radius, corner;
+	RECT_F_C rect_f;
 
 	if (percent == 0)
 	{
 		_app_getmemoryinfo (&mem_info);
-
 		percent = mem_info.physical_memory.percent;
 	}
 
-	has_danger = (percent >= _app_getdangervalue ());
+	status_color = _app_icon_gradient_color (percent);
+	show_bg = !_r_config_getboolean (L"TrayUseTransparency", FALSE, NULL);
 
-	if (has_danger || percent >= _app_getwarningvalue ())
-	{
-		if (_r_config_getboolean (L"TrayChangeBg", TRUE, NULL))
-		{
-			bg_color = has_danger ? _r_config_getulong (L"TrayColorDanger", TRAY_COLOR_DANGER, NULL) : _r_config_getulong (L"TrayColorWarning", TRAY_COLOR_WARNING, NULL);
-
-			is_transparent = FALSE;
-		}
-		else
-		{
-			text_color = has_danger ? _r_config_getulong (L"TrayColorDanger", TRAY_COLOR_DANGER, NULL) : _r_config_getulong (L"TrayColorWarning", TRAY_COLOR_WARNING, NULL);
-		}
-	}
-
-	// set tray text: show free memory percentage (100 - used), color logic unchanged
+	// display remaining memory percentage
 	_r_str_fromulong (icon_text, RTL_NUMBER_OF (icon_text), 100 - percent);
 
-	_r_obj_initializestringref (&sr, icon_text);
+	// one-time GDI+ init
+	if (!g_gdiplus_ready)
+	{
+		GDIP_STARTUP_INPUT_C si = {0};
+		si.GdiplusVersion = 1;
+		g_gdiplus_ready = (GdiplusStartup (&g_gdiplus_token, &si, NULL) == GDIP_OK);
+	}
 
-	// draw main device context
-	prev_bmp = SelectObject (config.hdc, config.hbitmap);
-	prev_font = SelectObject (config.hdc, config.hfont);
-	prev_mode = SetBkMode (config.hdc, TRANSPARENT);
+	if (!g_gdiplus_ready)
+		return hicon;
 
-	_app_drawbackground (config.hdc, bg_color, is_border ? text_color : bg_color, is_transparent ? text_color : bg_color, &config.icon_size, FALSE);
+	dim = (ULONG)config.icon_size.right;
+	d = (float)dim;
+	margin = d / 12.0f;
+	corner = d / 4.0f;
 
-	_r_dc_drawtext (NULL, config.hdc, &sr, &config.icon_size, 0, 0, DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX, text_color);
+	hdc_screen = GetDC (NULL);
+	if (!hdc_screen)
+		return hicon;
 
-	SetBkMode (config.hdc, prev_mode);
+	// 32bpp top-down DIB as GDI+ canvas
+	bi.biSize = sizeof (BITMAPINFOHEADER);
+	bi.biWidth = (LONG)dim;
+	bi.biHeight = -(LONG)dim;
+	bi.biPlanes = 1;
+	bi.biBitCount = 32;
+	bi.biCompression = BI_RGB;
+	hbm = CreateDIBSection (hdc_screen, (BITMAPINFO *)&bi, DIB_RGB_COLORS, &bits, NULL, 0);
+	hdc_mem = CreateCompatibleDC (hdc_screen);
 
-	SelectObject (config.hdc, prev_font);
-	SelectObject (config.hdc, prev_bmp);
+	if (hbm && hdc_mem && bits)
+	{
+		HGDIOBJ prev_bmp = SelectObject (hdc_mem, hbm);
 
-	// draw mask device context
-	prev_bmp = SelectObject (config.hdc_mask, config.hbitmap_mask);
-	prev_font = SelectObject (config.hdc_mask, config.hfont);
-	prev_mode = SetBkMode (config.hdc_mask, TRANSPARENT);
+		if (GdipCreateFromHDC (hdc_mem, &graphics) == GDIP_OK)
+		{
+			GdipSetSmoothingMode (graphics, GDIP_SMOOTHING_HIGHQUALITY);
+			GdipSetPixelOffsetMode (graphics, GDIP_PIXELOFFSET_HIGHQUALITY);
+			GdipSetTextRenderingHint (graphics, GDIP_TEXTHINT_ANTIALIAS_GRIDFIT);
+			GdipClear (graphics, 0); // fully transparent
 
-	_app_drawbackground (config.hdc_mask, TRAY_COLOR_WHITE, is_border ? TRAY_COLOR_BLACK : TRAY_COLOR_WHITE, is_transparent ? TRAY_COLOR_WHITE : TRAY_COLOR_BLACK, &config.icon_size, FALSE);
+			if (show_bg)
+			{
+				// Win10 rounded-square tile
+				if (GdipCreatePath (GDIP_FILLMODE_ALTERNATE, &path) == GDIP_OK)
+				{
+					GdipAddPathArc (path, margin, margin, 2 * corner, 2 * corner, 180.0f, 90.0f);
+					GdipAddPathArc (path, d - margin - 2 * corner, margin, 2 * corner, 2 * corner, 270.0f, 90.0f);
+					GdipAddPathArc (path, d - margin - 2 * corner, d - margin - 2 * corner, 2 * corner, 2 * corner, 0.0f, 90.0f);
+					GdipAddPathArc (path, margin, d - margin - 2 * corner, 2 * corner, 2 * corner, 90.0f, 90.0f);
+					GdipClosePathFigure (path);
 
-	_r_dc_drawtext (NULL, config.hdc_mask, &sr, &config.icon_size, 0, 0, DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX, TRAY_COLOR_BLACK);
+					if (GdipCreateSolidFill (GDIP_COLORREF_TO_ARGB (status_color), &bg_brush) == GDIP_OK)
+					{
+						GdipFillPath (graphics, bg_brush, path);
+						GdipDeleteBrush (bg_brush);
+						bg_brush = NULL;
+					}
 
-	SetBkMode (config.hdc_mask, prev_mode);
+					GdipDeletePath (path);
+					path = NULL;
+				}
+			}
 
-	SelectObject (config.hdc_mask, prev_bmp);
-	SelectObject (config.hdc_mask, prev_font);
+			// font: reuse program font, from current font handle
+			if (GetObject (config.hfont, sizeof (LOGFONTW), &logfont) > 0)
+			{
+				if (GdipCreateFontFromLogfontW (hdc_mem, &logfont, &font) == GDIP_OK)
+				{
+					if (GdipCreateStringFormat (0, 0, &format) == GDIP_OK)
+					{
+						GdipSetStringFormatAlign (format, GDIP_ALIGN_CENTER);
+						GdipSetStringFormatLineAlign (format, GDIP_ALIGN_CENTER);
 
-	// create icon
-	ii.hbmMask = config.hbitmap_mask;
-	ii.hbmColor = config.hbitmap;
-	ii.fIcon = TRUE;
+						rect_f.X = 0; rect_f.Y = 0; rect_f.Width = d; rect_f.Height = d;
 
-	hicon_new = CreateIconIndirect (&ii);
+						if (show_bg)
+							GdipCreateSolidFill (0xFFFFFFFFUL, &num_brush); // white on tile
+						else
+							GdipCreateSolidFill (GDIP_COLORREF_TO_ARGB (status_color), &num_brush); // colored text on transparent
 
-	if (hicon)
-		DestroyIcon (hicon);
+						if (num_brush)
+						{
+							GdipDrawString (graphics, icon_text, -1, font, &rect_f, format, num_brush);
+							GdipDeleteBrush (num_brush);
+							num_brush = NULL;
+						}
 
-	hicon = hicon_new;
+						GdipDeleteStringFormat (format);
+						format = NULL;
+					}
+
+					GdipDeleteFont (font);
+					font = NULL;
+				}
+			}
+
+			GdipDeleteGraphics (graphics);
+			graphics = NULL;
+		}
+
+		SelectObject (hdc_mem, prev_bmp);
+
+		// build icon blob: BITMAPINFOHEADER + XOR(bottom-up BGRA) + AND mask(all zero)
+		row_bytes = ((dim * 32 + 31) / 32) * 4;
+		and_row = ((dim + 31) / 32) * 4;
+		total = sizeof (BITMAPINFOHEADER) + row_bytes * dim + and_row * dim;
+		blob = malloc (total);
+
+		if (blob)
+		{
+			BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)blob;
+			BYTE *dst = (BYTE *)blob + sizeof (BITMAPINFOHEADER);
+			BYTE *src = (BYTE *)bits;
+			BYTE *and_mask = dst + row_bytes * dim;
+
+			memset (bh, 0, sizeof (BITMAPINFOHEADER));
+			bh->biSize = sizeof (BITMAPINFOHEADER);
+			bh->biWidth = (LONG)dim;
+			bh->biHeight = (LONG)(dim * 2);
+			bh->biPlanes = 1;
+			bh->biBitCount = 32;
+			bh->biCompression = BI_RGB;
+
+			// flip top-down rows into bottom-up
+			for (i = 0; i < dim; i++)
+				memcpy (dst + (dim - 1 - i) * row_bytes, src + i * row_bytes, row_bytes);
+
+			memset (and_mask, 0, and_row * dim);
+
+			hicon_new = CreateIconFromResourceEx ((PBYTE)blob, total, TRUE, 0x00030000, (UINT)dim, (UINT)dim, LR_DEFAULTCOLOR);
+
+			if (hicon_new)
+			{
+				if (hicon)
+					DestroyIcon (hicon);
+				hicon = hicon_new;
+			}
+
+			free (blob);
+		}
+	}
+
+	if (graphics) GdipDeleteGraphics (graphics);
+	if (path) GdipDeletePath (path);
+	if (bg_brush) GdipDeleteBrush (bg_brush);
+	if (num_brush) GdipDeleteBrush (num_brush);
+	if (font) GdipDeleteFont (font);
+	if (format) GdipDeleteStringFormat (format);
+
+	if (hdc_mem) DeleteDC (hdc_mem);
+	if (hbm) DeleteObject (hbm);
+	ReleaseDC (NULL, hdc_screen);
 
 	return hicon;
-}
-
-VOID CALLBACK _app_timercallback (
-	_In_ HWND hwnd,
-	_In_ UINT msg,
-	_In_ UINT_PTR id_event,
-	_In_ ULONG time
-)
-{
-	R_MEMORY_INFO mem_info;
-	WCHAR buffer[0x80], pagefile_percent[32];
-	HICON hicon = NULL;
-	LONG64 timestamp;
-	ULONG percent;
-	BOOLEAN is_clean = FALSE;
-
-	if (id_event != UID)
-		return;
-
-	if (cleanup_thread && WaitForSingleObject (cleanup_thread, 0) == WAIT_OBJECT_0)
-	{
-		CLEANUP_JOB job = cleanup_job;
-
-		CloseHandle (cleanup_thread);
-		cleanup_thread = NULL;
-
-		_r_ctrl_enable (hwnd, IDC_CLEAN, TRUE);
-		_app_memoryclean_report (hwnd, &job);
-	}
-
-	_app_getmemoryinfo (&mem_info);
-
-	// autocleanup functional
-	if (!cleanup_thread && !cleanup_confirming && _r_sys_iselevated ())
-	{
-		if (_r_config_getboolean (L"AutoreductEnable", FALSE, NULL))
-		{
-			if (mem_info.physical_memory.percent >= _app_getlimitvalue ())
-			{
-				// cooldown prevents cleaning loop when memory usage stays above the limit (issue #191)
-				timestamp = _r_unixtime_now () - _r_config_getlong64 (L"StatisticLastReduct", 0, NULL);
-
-				if (timestamp >= AUTOREDUCT_COOLDOWN)
-					is_clean = TRUE;
-			}
-		}
-
-		if (!is_clean && _r_config_getboolean (L"AutoreductIntervalEnable", FALSE, NULL))
-			is_clean = _app_isintervaldue ();
-
-		if (is_clean)
-			_app_memoryclean (hwnd, SOURCE_AUTO, 0);
-	}
-
-	// check previous percent to prevent icon redraw
-	if (!config.ms_prev || config.ms_prev != mem_info.physical_memory.percent)
-	{
-		config.ms_prev = mem_info.physical_memory.percent; // store last percentage value (required!)
-
-		hicon = _app_iconcreate (config.ms_prev);
-	}
-
-	if (mem_info.page_file.total_bytes)
-		_r_str_printf (pagefile_percent, RTL_NUMBER_OF (pagefile_percent), L"%" TEXT (PR_DOUBLE) L"%%", mem_info.page_file.percent_f);
-	else
-		_r_str_copy (pagefile_percent, RTL_NUMBER_OF (pagefile_percent), L"\u2014");
-
-	_r_tray_setinfoformat (
-		hwnd,
-		&GUID_TrayIcon,
-		hicon,
-		L"%s: %" TEXT (PR_DOUBLE) L"%%\r\n%s: %s\r\n%s: %" TEXT (PR_DOUBLE) L"%%",
-		_r_locale_getstring (IDS_GROUP_1),
-		mem_info.physical_memory.percent_f,
-		_r_locale_getstring (IDS_GROUP_2),
-		pagefile_percent,
-		_r_locale_getstring (IDS_GROUP_3),
-		mem_info.system_cache.percent_f
-	);
-
-	if (!_r_wnd_isvisible (hwnd, FALSE))
-		return;
-
-	// set item lparam information
-	for (INT i = 0; i < _r_listview_getitemcount (hwnd, IDC_LISTVIEW); i++)
-	{
-		if (i < 3)
-		{
-			percent = mem_info.physical_memory.percent;
-		}
-		else if (i < 6)
-		{
-			percent = mem_info.page_file.percent;
-		}
-		else if (i < 9)
-		{
-			percent = mem_info.system_cache.percent;
-		}
-
-		_r_listview_setitem (hwnd, IDC_LISTVIEW, i, 0, NULL, I_DEFAULT, I_DEFAULT, (LPARAM)percent);
-	}
-
-	// physical memory
-	_r_str_printf (buffer, RTL_NUMBER_OF (buffer), L"%" TEXT (PR_DOUBLE) L"%%", mem_info.physical_memory.percent_f);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 0, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.physical_memory.free_bytes);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 1, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.physical_memory.total_bytes);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 2, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	// pagefile
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 3, 1, pagefile_percent, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.page_file.free_bytes);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 4, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.page_file.total_bytes);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 5, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	// system cache
-	_r_str_printf (buffer, RTL_NUMBER_OF (buffer), L"%" TEXT (PR_DOUBLE) L"%%", mem_info.system_cache.percent_f);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 6, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.system_cache.free_bytes);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 7, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	_r_format_bytesize64 (buffer, RTL_NUMBER_OF (buffer), mem_info.system_cache.total_bytes);
-	_r_listview_setitem (hwnd, IDC_LISTVIEW, 8, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
-
-	_r_listview_redraw (hwnd, IDC_LISTVIEW);
-}
-
-VOID _app_iconredraw (
-	_In_opt_ HWND hwnd
-)
-{
-	config.ms_prev = 0;
-
-	if (hwnd)
-		_app_timercallback (hwnd, 0, UID, 0);
 }
 
 VOID _app_iconinit (
