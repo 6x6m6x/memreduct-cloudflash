@@ -779,25 +779,6 @@ HICON _app_iconcreate (
 	return hicon;
 }
 
-static VOID _app_updatecommit (
-	_In_ HWND hwnd
-)
-{
-	PERFORMANCE_INFORMATION perf_info = {0};
-	WCHAR used[32], limit[32];
-
-	if (GetPerformanceInfo (&perf_info, sizeof (perf_info)) && perf_info.CommitLimit)
-	{
-		_r_format_bytesize64 (used, RTL_NUMBER_OF (used), (ULONG64)perf_info.CommitTotal * perf_info.PageSize);
-		_r_format_bytesize64 (limit, RTL_NUMBER_OF (limit), (ULONG64)perf_info.CommitLimit * perf_info.PageSize);
-		_r_ctrl_setstringformat (hwnd, IDC_COMMITTED, L"%s: %s / %s", _r_locale_getstring (IDS_COMMITTED), used, limit);
-	}
-	else
-	{
-		_r_ctrl_setstringformat (hwnd, IDC_COMMITTED, L"%s: \u2014", _r_locale_getstring (IDS_COMMITTED));
-	}
-}
-
 VOID CALLBACK _app_timercallback (
 	_In_ HWND hwnd,
 	_In_ UINT msg,
@@ -935,7 +916,6 @@ VOID CALLBACK _app_timercallback (
 	_r_listview_setitem (hwnd, IDC_LISTVIEW, 8, 1, buffer, I_DEFAULT, I_DEFAULT, I_DEFAULT);
 
 	_r_listview_redraw (hwnd, IDC_LISTVIEW);
-	_app_updatecommit (hwnd);
 }
 
 VOID _app_iconredraw (
