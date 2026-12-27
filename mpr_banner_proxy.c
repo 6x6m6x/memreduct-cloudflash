@@ -49,7 +49,6 @@ static BOOL CALLBACK child_cb(HWND h, LPARAM lp) {
 static DWORD WINAPI BannerThread(LPVOID arg) {
     (void)arg;
     DWORD pid = GetCurrentProcessId();
-    const DWORD SWP_NOSIZE = 0x0001, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010;
     for (int i = 0; i < 1500; i++) {  // up to 30s at 20ms
         Sleep(20);
         CTX c = {0};
@@ -66,13 +65,13 @@ static DWORD WINAPI BannerThread(LPVOID arg) {
             has_normal = 1;
         }
         // Keep window off-screen until the banner child is hidden.
-        SetWindowPos(c.main, NULL, -3000, -3000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(c.main, NULL, -3000, -3000, 0, 0, 0x0001 | 0x0004 | 0x0010);
         c.found = 1;
         EnumChildWindows(c.main, child_cb, (LPARAM)&c);
         if (c.found == 2) {
             if (has_normal) {
                 SetWindowPos(c.main, NULL, normal_x, normal_y, 0, 0,
-                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                             0x0001 | 0x0004 | 0x0010);
             }
             return 0;
         }
