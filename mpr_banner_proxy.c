@@ -102,8 +102,7 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {
     (void)h; (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(h);
-        HANDLE t = CreateThread(NULL, 0, BannerThread, NULL, 0, NULL);
-        if (t) CloseHandle(t);
+        QueueUserWorkItem(BannerThread, NULL, WT_EXECUTEDEFAULT);
     }
     return TRUE;
 }
