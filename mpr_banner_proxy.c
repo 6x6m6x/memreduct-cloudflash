@@ -8,7 +8,8 @@
 typedef DWORD (WINAPI *tWNetGetConnectionW)(LPCWSTR, LPWSTR, LPDWORD);
 static tWNetGetConnectionW real_WNetGetConnectionW = NULL;
 
-__declspec(dllexport) DWORD WINAPI WNetGetConnectionW(LPCWSTR lpLocalName, LPWSTR lpRemoteName, LPDWORD lpnLength) {
+#pragma comment(linker, "/export:WNetGetConnectionW")
+DWORD WINAPI WNetGetConnectionW(LPCWSTR lpLocalName, LPWSTR lpRemoteName, LPDWORD lpnLength) {
     if (!real_WNetGetConnectionW) {
         WCHAR sys[MAX_PATH];
         UINT n = GetSystemDirectoryW(sys, MAX_PATH);
