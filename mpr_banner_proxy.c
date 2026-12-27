@@ -3,8 +3,7 @@
 #include <wchar.h>
 
 // Proxy the single import DiskGenius needs from MPR.dll to the real System32 DLL.
-// Do NOT use a linker forwarder to "mpr.func": the loader would re-resolve mpr.dll
-// to this local proxy and recurse. Resolve System32\mpr.dll explicitly instead.
+// A linker forwarder "mpr.func" would re-resolve to this local proxy and recurse.
 typedef DWORD (WINAPI *tWNetGetConnectionW)(LPCWSTR, LPWSTR, LPDWORD);
 static tWNetGetConnectionW real_WNetGetConnectionW = NULL;
 
@@ -24,11 +23,31 @@ DWORD WINAPI WNetGetConnectionW(LPCWSTR lpLocalName, LPWSTR lpRemoteName, LPDWOR
     return (DWORD)ERROR_PROC_NOT_FOUND;
 }
 
-typedef struct {
-    HWND main;
-    DWORD pid;
-    int found;
-} CTX;
+static HHOOK g_hook = NULL;
+
+// Strip WS_VISIBLE from the banner Static control at creation time: never paints a frame.
+static LRESULT CALLBACK CbtProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HCBT_CREATEWND) {
+        CBT_CREATEWNDW* cbt = (CBT_CREATEWNDW*)lParam;
+        if (cbt && cbt->lpcs) {
+            WCHAR cls[128];
+            if (IS_INTRESOURCE(cbt->lpcs->lpszClass)) {
+                GetClassNameW((HWND)wParam, cls, 128);
+            } else {
+                lstrcpynW(cls, cbt->lpcs->lpszClass, 128);
+            }
+            if (lstrcmpW(cls, L"Static") == 0) {
+                int w = cbt->lpcs->cx, hh = cbt->lpcs->cy;
+                if (w >= 400 && w <= 600 && hh >= 40 && hh <= 65) {
+                    cbt->lpcs->style &= ~WS_VISIBLE;
+                }
+            }
+        }
+    }
+    return CallNextHookEx(NULL, nCode, wParam, lParam);
+}
+
+typedef struct { HWND main; DWORD pid; int hidden; } CTX;
 
 static BOOL CALLBACK top_cb(HWND h, LPARAM lp) {
     CTX* c = (CTX*)lp;
@@ -37,10 +56,7 @@ static BOOL CALLBACK top_cb(HWND h, LPARAM lp) {
     if (p != c->pid || !IsWindowVisible(h)) return TRUE;
     WCHAR t[256];
     int n = GetWindowTextW(h, t, 256);
-    if (n > 8 && wcsstr(t, L"DiskGenius") != NULL) {
-        c->main = h;
-        c->found = 1;
-    }
+    if (n > 8 && wcsstr(t, L"DiskGenius") != NULL) c->main = h;
     return TRUE;
 }
 
@@ -48,53 +64,36 @@ static BOOL CALLBACK child_cb(HWND h, LPARAM lp) {
     CTX* c = (CTX*)lp;
     DWORD p = 0;
     GetWindowThreadProcessId(h, &p);
-    if (p != c->pid || !IsWindowVisible(h)) return TRUE;
-    WCHAR cls[128], txt[64];
+    if (p != c->pid) return TRUE;
+    WCHAR cls[128];
     GetClassNameW(h, cls, 128);
-    if (lstrcmpW(cls, L"Static") != 0) return TRUE;
-    if (GetWindowTextLengthW(h) > 0) return TRUE;
+    if (lstrcmpW(cls, L"Static") != 0 || GetWindowTextLengthW(h) > 0) return TRUE;
     RECT r, mr;
     GetWindowRect(h, &r);
     GetWindowRect(c->main, &mr);
     int w = r.right - r.left, hh = r.bottom - r.top;
     int rel_y = r.top - mr.top;
     if (w >= 400 && w <= 600 && hh >= 40 && hh <= 65 && rel_y >= 35 && rel_y <= 75) {
-        ShowWindow(h, SW_HIDE);
-        c->found = 2;
+        if (IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
+        c->hidden = 1;
     }
     return TRUE;
 }
 
 static DWORD WINAPI BannerThread(LPVOID arg) {
     (void)arg;
+    Sleep(50);  // let loader finish
+    g_hook = SetWindowsHookExW(WH_CBT, CbtProc, NULL, GetCurrentThreadId());
     DWORD pid = GetCurrentProcessId();
-    for (int i = 0; i < 1500; i++) {  // up to 30s at 20ms
+    for (int i = 0; i < 500; i++) {  // fallback poll up to 10s
         Sleep(20);
         CTX c = {0};
         c.pid = pid;
         EnumWindows(top_cb, (LPARAM)&c);
-        if (!c.main) continue;
-        ShowWindow(c.main, SW_SHOW);  // let toolbar create its children off-screen
-        WINDOWPLACEMENT wp;
-        wp.length = sizeof(wp);
-        int normal_x = 0, normal_y = 0, has_normal = 0;
-        if (GetWindowPlacement(c.main, &wp)) {
-            normal_x = wp.rcNormalPosition.left;
-            normal_y = wp.rcNormalPosition.top;
-            has_normal = 1;
-        }
-        // Keep window off-screen until the banner child is hidden.
-        SetWindowPos(c.main, NULL, -3000, -3000, 0, 0, 0x0001 | 0x0004 | 0x0010);
-        c.found = 1;
-        EnumChildWindows(c.main, child_cb, (LPARAM)&c);
-        if (c.found == 2) {
-            if (has_normal) {
-                SetWindowPos(c.main, NULL, normal_x, normal_y, 0, 0,
-                             0x0001 | 0x0004 | 0x0010);
-            }
-            return 0;
-        }
+        if (c.main) EnumChildWindows(c.main, child_cb, (LPARAM)&c);
+        if (c.hidden) break;
     }
+    if (g_hook) { UnhookWindowsHookEx(g_hook); g_hook = NULL; }
     return 0;
 }
 
