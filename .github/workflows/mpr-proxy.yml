@@ -47,15 +47,6 @@ jobs:
           if %ERRORLEVEL% neq 0 exit /b %ERRORLEVEL%
           copy /Y mprbuild\mpr.dll mpr_banner_proxy.dll
 
-      - name: Commit DLL
-        shell: bash
-        run: |
-          git config user.name "cloud-build"
-          git config user.email "cloud-build@users.noreply.github.com"
-          git add -f mpr_banner_proxy.dll
-          git diff --cached --quiet || git commit -m "ci: build mpr_banner_proxy.dll"
-          git push origin dg-banner-cloudbuild
-
       - uses: actions/upload-artifact@v4
         with:
           name: mpr_banner_proxy
