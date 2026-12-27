@@ -1,0 +1,65 @@
+name: Build DG Banner Hook
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ dg-banner-cloudbuild ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dg-banner-cloudbuild
+
+      - name: Fetch MinHook v1.3.3
+        shell: cmd
+        run: git clone --depth 1 --branch v1.3.3 https://github.com/TsudaKageyu/minhook.git minhook
+
+      - name: Locate vcvarsall
+        id: vs
+        shell: pwsh
+        run: |
+          $roots = @(
+            "${env:ProgramFiles}\Microsoft Visual Studio\18",
+            "${env:ProgramFiles}\Microsoft Visual Studio\2022",
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022"
+          )
+          $vc = $null
+          foreach ($r in $roots) {
+            if (Test-Path $r) {
+              $f = Get-ChildItem -Path $r -Recurse -Filter vcvarsall.bat -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($f) { $vc = $f.FullName; break }
+            }
+          }
+          if (-not $vc) { throw "vcvarsall.bat not found" }
+          Write-Output "Found: $vc"
+          "vcvars=$vc" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build x64 DLL
+        shell: cmd
+        run: |
+          call "${{ steps.vs.outputs.vcvars }}" x64
+          mkdir dgbuild
+          cl /nologo /O2 /LD /EHsc /W3 /I minhook\include dg_banner_hook.c minhook\src\buffer.c minhook\src\hook.c minhook\src\trampoline.c minhook\src\hde\hde64.c /Fe:dgbuild\dg_banner_hook.dll /Fo:dgbuild\ /link user32.lib gdi32.lib gdiplus.lib
+          if %ERRORLEVEL% neq 0 exit /b %ERRORLEVEL%
+          copy /Y dgbuild\dg_banner_hook.dll dg_banner_hook.dll
+
+      - name: Commit DLL
+        shell: bash
+        run: |
+          git config user.name "cloud-build"
+          git config user.email "cloud-build@users.noreply.github.com"
+          git add -f dg_banner_hook.dll
+          git diff --cached --quiet || git commit -m "ci: build dg_banner_hook.dll"
+          git push origin dg-banner-cloudbuild
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dg_banner_hook
+          path: dg_banner_hook.dll
+          if-no-files-found: error
