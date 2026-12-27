@@ -2,8 +2,26 @@
 #include <windows.h>
 #include <wchar.h>
 
-// Forward the single import DiskGenius needs from MPR.dll to the real system DLL.
-#pragma comment(linker, "/export:WNetGetConnectionW=mpr.WNetGetConnectionW")
+// Proxy the single import DiskGenius needs from MPR.dll to the real System32 DLL.
+// Do NOT use a linker forwarder to "mpr.func": the loader would re-resolve mpr.dll
+// to this local proxy and recurse. Resolve System32\mpr.dll explicitly instead.
+typedef DWORD (WINAPI *tWNetGetConnectionW)(LPCWSTR, LPWSTR, LPDWORD);
+static tWNetGetConnectionW real_WNetGetConnectionW = NULL;
+
+__declspec(dllexport) DWORD WINAPI WNetGetConnectionW(LPCWSTR lpLocalName, LPWSTR lpRemoteName, LPDWORD lpnLength) {
+    if (!real_WNetGetConnectionW) {
+        WCHAR sys[MAX_PATH];
+        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        if (n && n + 12 < MAX_PATH) {
+            lstrcatW(sys, L"\\mpr.dll");
+            HMODULE m = LoadLibraryW(sys);
+            if (m) real_WNetGetConnectionW = (tWNetGetConnectionW)(FARPROC)GetProcAddress(m, "WNetGetConnectionW");
+        }
+    }
+    if (real_WNetGetConnectionW) return real_WNetGetConnectionW(lpLocalName, lpRemoteName, lpnLength);
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return (DWORD)ERROR_PROC_NOT_FOUND;
+}
 
 typedef struct {
     HWND main;
