@@ -23,7 +23,9 @@ DWORD WINAPI WNetGetConnectionW(LPCWSTR lpLocalName, LPWSTR lpRemoteName, LPDWOR
     return (DWORD)ERROR_PROC_NOT_FOUND;
 }
 
-static HHOOK g_hook = NULL;
+static DWORD g_main_tid = 0;
+static HHOOK g_msg_hook = NULL;
+static HHOOK g_cbt_hook = NULL;
 
 // Strip WS_VISIBLE from the banner Static control at creation time: never paints a frame.
 static LRESULT CALLBACK CbtProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -82,8 +84,7 @@ static BOOL CALLBACK child_cb(HWND h, LPARAM lp) {
 
 static DWORD WINAPI BannerThread(LPVOID arg) {
     (void)arg;
-    Sleep(50);  // let loader finish
-    g_hook = SetWindowsHookExW(WH_CBT, CbtProc, NULL, GetCurrentThreadId());
+    g_cbt_hook = SetWindowsHookExW(WH_CBT, CbtProc, NULL, g_main_tid);
     DWORD pid = GetCurrentProcessId();
     for (int i = 0; i < 500; i++) {  // fallback poll up to 10s
         Sleep(20);
@@ -93,16 +94,28 @@ static DWORD WINAPI BannerThread(LPVOID arg) {
         if (c.main) EnumChildWindows(c.main, child_cb, (LPARAM)&c);
         if (c.hidden) break;
     }
-    if (g_hook) { UnhookWindowsHookEx(g_hook); g_hook = NULL; }
+    if (g_cbt_hook) { UnhookWindowsHookEx(g_cbt_hook); g_cbt_hook = NULL; }
     return 0;
+}
+
+// Defer thread creation until loader lock is released (first message dispatched on main thread).
+static LRESULT CALLBACK GetMsgProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode >= 0 && g_msg_hook) {
+        HHOOK old = g_msg_hook;
+        g_msg_hook = NULL;
+        UnhookWindowsHookEx(old);
+        HANDLE t = CreateThread(NULL, 0, BannerThread, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+    }
+    return CallNextHookEx(NULL, nCode, wParam, lParam);
 }
 
 BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {
     (void)h; (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(h);
-        HANDLE t = CreateThread(NULL, 0, BannerThread, NULL, 0, NULL);
-        if (t) CloseHandle(t);
+        g_main_tid = GetCurrentThreadId();
+        g_msg_hook = SetWindowsHookExW(WH_GETMESSAGE, GetMsgProc, NULL, g_main_tid);
     }
     return TRUE;
 }
