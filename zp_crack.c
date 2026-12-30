@@ -36,11 +36,6 @@ static int has_tag(const char *s) {
 static int WINAPI my_mba(HWND h, LPCSTR t, LPCSTR c, UINT u) {
     if (has_tag(t)) {
         logline("SUPPRESS register-error MessageBoxA\n");
-        HWND dlg = FindWindowW(L"#32770", L"\u5C1A\u672A\u6CE8\u518C");
-        if (dlg) {
-            logline("CLOSE unregistered dialog\n");
-            PostMessageW(dlg, WM_CLOSE, 0, 0);
-        }
         return 1;
     }
     DWORD op;
@@ -68,9 +63,47 @@ static int WINAPI my_mbw(HWND h, LPCWSTR t, LPCWSTR c, UINT u) {
     return r;
 }
 
+static void patch_unregistered_flow(void) {
+    static const unsigned char SIG[17] = {
+        0x53,0x8B,0xCD,0xE8,0x90,0xFE,0xFF,0xFF,0x3D,
+        0x2C,0x23,0x00,0x00,0x74,0x0B,0x8B,0xCD
+    };
+    MEMORY_BASIC_INFORMATION mbi;
+    for (DWORD addr = 0x100000; addr < 0x7F000000; ) {
+        if (!VirtualQuery((void*)addr, &mbi, sizeof(mbi))) break;
+        DWORD base = (DWORD)mbi.BaseAddress;
+        DWORD size = mbi.RegionSize;
+        if (size == 0 || base + size <= base) break;
+        if (mbi.State == MEM_COMMIT && (mbi.Protect & 0x0F) != PAGE_NOACCESS && size <= 0x2000000) {
+            unsigned char *p = (unsigned char*)base;
+            for (DWORD i = 0; i + sizeof(SIG) + 5 <= size; i++) {
+                if (p[i] != 0x53) continue;
+                int j = 0;
+                while (j < 17 && p[i + j] == SIG[j]) j++;
+                if (j == 17) {
+                    DWORD target = base + i + 3;
+                    DWORD op;
+                    if (VirtualProtect((void*)target, 5, PAGE_EXECUTE_READWRITE, &op)) {
+                        unsigned char patch[5] = { 0x33,0xC0,0x90,0x90,0x90 }; /* xor eax,eax; nop*3 */
+                        memcpy((void*)target, patch, 5);
+                        VirtualProtect((void*)target, 5, op, &op);
+                        FlushInstructionCache(GetCurrentProcess(), (void*)target, 5);
+                        logline("PATCHED unregistered-dialog call at ");
+                        logline("OK\n");
+                    }
+                    return;
+                }
+            }
+        }
+        addr = base + size;
+    }
+    logline("PATCH SIG NOT FOUND\n");
+}
+
 __declspec(dllexport) void StartProbe(void) {
     if (InterlockedExchange(&g_on, 1)) return;
     DeleteFileA("C:\\Users\\Hasee\\AppData\\Local\\Temp\\zp_crack.log");
+    patch_unregistered_flow();
     HMODULE u = GetModuleHandleA("user32.dll");
     if (!u) return;
     g_mba = (PFN_MBA)GetProcAddress(u, "MessageBoxA");
