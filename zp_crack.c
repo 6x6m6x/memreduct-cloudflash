@@ -117,7 +117,7 @@ static int WINAPI my_mba(HWND h, LPCSTR t, LPCSTR c, UINT u) {
 
 #define CMP_DETOUR(NAME, TYPE, ORIG, REAL, LOGGER) \
 static int WINAPI my_##NAME(TYPE a, TYPE b) { \
-    LOGGER("CMP_A ", a); LOGGER("CMP_B ", b); \
+    LOGGER("CMP_A ", a, 96); LOGGER("CMP_B ", b, 96); \
     DWORD op; \
     VirtualProtect((void*)(REAL), 5, PAGE_EXECUTE_READWRITE, &op); \
     memcpy((void*)(REAL), (ORIG), 5); \
