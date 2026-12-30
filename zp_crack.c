@@ -118,8 +118,8 @@ static void install(void *real, void *det, unsigned char *orig) {
 __declspec(dllexport) void StartProbe(void) {
     if (InterlockedExchange(&g_on, 1)) return;
     DeleteFileA("C:\\Users\\Hasee\\AppData\\Local\\Temp\\zp_crack.log");
-    HMODULE adv = GetModuleHandleA("advapi32.dll");
-    HMODULE u = GetModuleHandleA("user32.dll");
+    HMODULE adv = LoadLibraryA("advapi32.dll");
+    HMODULE u = LoadLibraryA("user32.dll");
     if (adv) {
         g_regopen = (PFN_RegOpenW)GetProcAddress(adv, "RegOpenKeyExW");
         g_regquery = (PFN_RegQueryW)GetProcAddress(adv, "RegQueryValueExW");
