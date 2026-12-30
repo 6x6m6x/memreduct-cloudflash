@@ -1,34 +1,24 @@
-/* ZProtect registration probe: MPR.dll proxy + MessageBoxW/ExW/IndirectW inline hooks. */
+/* ZProtect registration probe: injected x86 DLL hooking MessageBoxA/W family. */
 #include <windows.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
-#pragma comment(linker, "/export:WNetGetConnectionW=_real_WNetGetConnectionW@12")
-
-typedef DWORD (WINAPI *PFN_WNetGetConnectionW)(LPCWSTR, LPWSTR, LPDWORD);
-static PFN_WNetGetConnectionW g_real_wnet = NULL;
-
 typedef int (WINAPI *PFN_MessageBoxW)(HWND, LPCWSTR, LPCWSTR, UINT);
 typedef int (WINAPI *PFN_MessageBoxExW)(HWND, LPCWSTR, LPCWSTR, UINT, WORD);
 typedef int (WINAPI *PFN_MessageBoxIndirectW)(const MSGBOXPARAMSW *);
+typedef int (WINAPI *PFN_MessageBoxA)(HWND, LPCSTR, LPCSTR, UINT);
+typedef int (WINAPI *PFN_MessageBoxExA)(HWND, LPCSTR, LPCSTR, UINT, WORD);
+typedef int (WINAPI *PFN_MessageBoxIndirectA)(const MSGBOXPARAMSA *);
 
-static PFN_MessageBoxW g_real_mbw = NULL;
-static PFN_MessageBoxExW g_real_mbexw = NULL;
-static PFN_MessageBoxIndirectW g_real_mbindw = NULL;
-static BYTE g_orig_mbw[5], g_orig_mbexw[5], g_orig_mbindw[5];
+static PFN_MessageBoxW g_mbw = NULL;
+static PFN_MessageBoxExW g_mbexw = NULL;
+static PFN_MessageBoxIndirectW g_mbindw = NULL;
+static PFN_MessageBoxA g_mba = NULL;
+static PFN_MessageBoxExA g_mbexa = NULL;
+static PFN_MessageBoxIndirectA g_mbinda = NULL;
+static BYTE g_o_mbw[5], g_o_mbexw[5], g_o_mbindw[5], g_o_mba[5], g_o_mbexa[5], g_o_mbinda[5];
 static LONG g_installed = 0;
-
-DWORD WINAPI real_WNetGetConnectionW(LPCWSTR lpLocalName, LPWSTR lpRemoteName, LPDWORD lpnLength) {
-    if (!g_real_wnet) {
-        HMODULE m = LoadLibraryA("C:\\Windows\\SysWOW64\\mpr.dll");
-        if (!m) m = LoadLibraryA("mpr.dll");
-        if (m) g_real_wnet = (PFN_WNetGetConnectionW)GetProcAddress(m, "WNetGetConnectionW");
-    }
-    if (g_real_wnet) return g_real_wnet(lpLocalName, lpRemoteName, lpnLength);
-    if (lpnLength) *lpnLength = 0;
-    return 52; /* ERROR_NO_NETWORK */
-}
 
 static void logf(const char *fmt, ...) {
     char buf[8192];
@@ -69,7 +59,6 @@ static void dump_stack(const char *tag) {
     get_frame(&ebp, &esp);
     HMODULE exe = GetModuleHandleA(NULL);
     logf("=== %s === exe=%p\n", tag, (void*)exe);
-    /* EBP chain */
     for (int i = 0; i < 20; i++) {
         DWORD next = *(DWORD*)ebp;
         DWORD ret = *(DWORD*)(ebp + 4);
@@ -77,7 +66,6 @@ static void dump_stack(const char *tag) {
         logf("  FRAME[%d] ret=%08X next=%08X\n", i, ret, next);
         ebp = next;
     }
-    /* scan raw stack for code pointers */
     DWORD *p = (DWORD*)esp;
     for (int i = 0; i < 96; i++) {
         DWORD v = p[i];
@@ -87,57 +75,74 @@ static void dump_stack(const char *tag) {
     }
 }
 
-static int WINAPI my_MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType) {
-    char t[4096], c[512];
-    wstr_to_utf8(lpText, t, sizeof(t));
-    wstr_to_utf8(lpCaption, c, sizeof(c));
-    logf("MessageBoxW cap='%s' text='%s'\n", c, t);
-    dump_stack("MessageBoxW");
-    memcpy(g_orig_mbw, (void*)g_real_mbw, 5);
-    DWORD op; VirtualProtect((void*)g_real_mbw, 5, PAGE_EXECUTE_READWRITE, &op);
-    memcpy((void*)g_real_mbw, g_orig_mbw, 5);
-    VirtualProtect((void*)g_real_mbw, 5, op, &op);
-    int r = g_real_mbw(hWnd, lpText, lpCaption, uType);
-    VirtualProtect((void*)g_real_mbw, 5, PAGE_EXECUTE_READWRITE, &op);
-    *(BYTE*)g_real_mbw = 0xE9;
-    *(DWORD*)((BYTE*)g_real_mbw + 1) = (DWORD)my_MessageBoxW - (DWORD)g_real_mbw - 5;
-    VirtualProtect((void*)g_real_mbw, 5, op, &op);
+/* Explicit wrappers for exact stdcall signatures */
+static int WINAPI my_mbw(HWND h, LPCWSTR t, LPCWSTR c, UINT u) {
+    char tt[4096], cc[512];
+    wstr_to_utf8(t, tt, sizeof(tt)); wstr_to_utf8(c, cc, sizeof(cc));
+    logf("MessageBoxW cap='%s' text='%s'\n", cc, tt); dump_stack("MessageBoxW");
+    DWORD op; VirtualProtect((void*)g_mbw, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_mbw, g_o_mbw, 5); VirtualProtect((void*)g_mbw, 5, op, &op);
+    int r = g_mbw(h, t, c, u);
+    VirtualProtect((void*)g_mbw, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_mbw = 0xE9; *(DWORD*)((BYTE*)g_mbw + 1) = (DWORD)my_mbw - (DWORD)g_mbw - 5;
+    VirtualProtect((void*)g_mbw, 5, op, &op);
     return r;
 }
-
-static int WINAPI my_MessageBoxExW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType, WORD wLanguageId) {
-    char t[4096], c[512];
-    wstr_to_utf8(lpText, t, sizeof(t));
-    wstr_to_utf8(lpCaption, c, sizeof(c));
-    logf("MessageBoxExW cap='%s' text='%s'\n", c, t);
-    dump_stack("MessageBoxExW");
-    memcpy(g_orig_mbexw, (void*)g_real_mbexw, 5);
-    DWORD op; VirtualProtect((void*)g_real_mbexw, 5, PAGE_EXECUTE_READWRITE, &op);
-    memcpy((void*)g_real_mbexw, g_orig_mbexw, 5);
-    VirtualProtect((void*)g_real_mbexw, 5, op, &op);
-    int r = g_real_mbexw(hWnd, lpText, lpCaption, uType, wLanguageId);
-    VirtualProtect((void*)g_real_mbexw, 5, PAGE_EXECUTE_READWRITE, &op);
-    *(BYTE*)g_real_mbexw = 0xE9;
-    *(DWORD*)((BYTE*)g_real_mbexw + 1) = (DWORD)my_MessageBoxExW - (DWORD)g_real_mbexw - 5;
-    VirtualProtect((void*)g_real_mbexw, 5, op, &op);
+static int WINAPI my_mbexw(HWND h, LPCWSTR t, LPCWSTR c, UINT u, WORD l) {
+    char tt[4096], cc[512];
+    wstr_to_utf8(t, tt, sizeof(tt)); wstr_to_utf8(c, cc, sizeof(cc));
+    logf("MessageBoxExW cap='%s' text='%s'\n", cc, tt); dump_stack("MessageBoxExW");
+    DWORD op; VirtualProtect((void*)g_mbexw, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_mbexw, g_o_mbexw, 5); VirtualProtect((void*)g_mbexw, 5, op, &op);
+    int r = g_mbexw(h, t, c, u, l);
+    VirtualProtect((void*)g_mbexw, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_mbexw = 0xE9; *(DWORD*)((BYTE*)g_mbexw + 1) = (DWORD)my_mbexw - (DWORD)g_mbexw - 5;
+    VirtualProtect((void*)g_mbexw, 5, op, &op);
     return r;
 }
-
-static int WINAPI my_MessageBoxIndirectW(const MSGBOXPARAMSW *mbp) {
-    char t[4096], c[512];
-    wstr_to_utf8(mbp ? mbp->lpszText : NULL, t, sizeof(t));
-    wstr_to_utf8(mbp ? mbp->lpszCaption : NULL, c, sizeof(c));
-    logf("MessageBoxIndirectW cap='%s' text='%s'\n", c, t);
-    dump_stack("MessageBoxIndirectW");
-    memcpy(g_orig_mbindw, (void*)g_real_mbindw, 5);
-    DWORD op; VirtualProtect((void*)g_real_mbindw, 5, PAGE_EXECUTE_READWRITE, &op);
-    memcpy((void*)g_real_mbindw, g_orig_mbindw, 5);
-    VirtualProtect((void*)g_real_mbindw, 5, op, &op);
-    int r = g_real_mbindw(mbp);
-    VirtualProtect((void*)g_real_mbindw, 5, PAGE_EXECUTE_READWRITE, &op);
-    *(BYTE*)g_real_mbindw = 0xE9;
-    *(DWORD*)((BYTE*)g_real_mbindw + 1) = (DWORD)my_MessageBoxIndirectW - (DWORD)g_real_mbindw - 5;
-    VirtualProtect((void*)g_real_mbindw, 5, op, &op);
+static int WINAPI my_mbindw(const MSGBOXPARAMSW *p) {
+    char tt[4096], cc[512];
+    wstr_to_utf8(p ? p->lpszText : NULL, tt, sizeof(tt));
+    wstr_to_utf8(p ? p->lpszCaption : NULL, cc, sizeof(cc));
+    logf("MessageBoxIndirectW cap='%s' text='%s'\n", cc, tt); dump_stack("MessageBoxIndirectW");
+    DWORD op; VirtualProtect((void*)g_mbindw, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_mbindw, g_o_mbindw, 5); VirtualProtect((void*)g_mbindw, 5, op, &op);
+    int r = g_mbindw(p);
+    VirtualProtect((void*)g_mbindw, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_mbindw = 0xE9; *(DWORD*)((BYTE*)g_mbindw + 1) = (DWORD)my_mbindw - (DWORD)g_mbindw - 5;
+    VirtualProtect((void*)g_mbindw, 5, op, &op);
+    return r;
+}
+static int WINAPI my_mba(HWND h, LPCSTR t, LPCSTR c, UINT u) {
+    logf("MessageBoxA cap='%s' text='%s'\n", c ? c : "", t ? t : ""); dump_stack("MessageBoxA");
+    DWORD op; VirtualProtect((void*)g_mba, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_mba, g_o_mba, 5); VirtualProtect((void*)g_mba, 5, op, &op);
+    int r = g_mba(h, t, c, u);
+    VirtualProtect((void*)g_mba, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_mba = 0xE9; *(DWORD*)((BYTE*)g_mba + 1) = (DWORD)my_mba - (DWORD)g_mba - 5;
+    VirtualProtect((void*)g_mba, 5, op, &op);
+    return r;
+}
+static int WINAPI my_mbexa(HWND h, LPCSTR t, LPCSTR c, UINT u, WORD l) {
+    logf("MessageBoxExA cap='%s' text='%s'\n", c ? c : "", t ? t : ""); dump_stack("MessageBoxExA");
+    DWORD op; VirtualProtect((void*)g_mbexa, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_mbexa, g_o_mbexa, 5); VirtualProtect((void*)g_mbexa, 5, op, &op);
+    int r = g_mbexa(h, t, c, u, l);
+    VirtualProtect((void*)g_mbexa, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_mbexa = 0xE9; *(DWORD*)((BYTE*)g_mbexa + 1) = (DWORD)my_mbexa - (DWORD)g_mbexa - 5;
+    VirtualProtect((void*)g_mbexa, 5, op, &op);
+    return r;
+}
+static int WINAPI my_mbinda(const MSGBOXPARAMSA *p) {
+    logf("MessageBoxIndirectA cap='%s' text='%s'\n",
+         p && p->lpszCaption ? p->lpszCaption : "", p && p->lpszText ? p->lpszText : "");
+    dump_stack("MessageBoxIndirectA");
+    DWORD op; VirtualProtect((void*)g_mbinda, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_mbinda, g_o_mbinda, 5); VirtualProtect((void*)g_mbinda, 5, op, &op);
+    int r = g_mbinda(p);
+    VirtualProtect((void*)g_mbinda, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_mbinda = 0xE9; *(DWORD*)((BYTE*)g_mbinda + 1) = (DWORD)my_mbinda - (DWORD)g_mbinda - 5;
+    VirtualProtect((void*)g_mbinda, 5, op, &op);
     return r;
 }
 
@@ -151,26 +156,27 @@ static void install_jmp(void *target, void *detour, BYTE *orig) {
     FlushInstructionCache(GetCurrentProcess(), target, 5);
 }
 
-static void init_hooks(void) {
+__declspec(dllexport) void StartProbe(void) {
     if (InterlockedExchange(&g_installed, 1)) return;
+    DeleteFileA("C:\\Users\\Hasee\\AppData\\Local\\Temp\\zp_probe.log");
     HMODULE u = GetModuleHandleA("user32.dll");
     if (!u) return;
-    g_real_mbw = (PFN_MessageBoxW)GetProcAddress(u, "MessageBoxW");
-    g_real_mbexw = (PFN_MessageBoxExW)GetProcAddress(u, "MessageBoxExW");
-    g_real_mbindw = (PFN_MessageBoxIndirectW)GetProcAddress(u, "MessageBoxIndirectW");
-    if (g_real_mbw) install_jmp((void*)g_real_mbw, (void*)my_MessageBoxW, g_orig_mbw);
-    if (g_real_mbexw) install_jmp((void*)g_real_mbexw, (void*)my_MessageBoxExW, g_orig_mbexw);
-    if (g_real_mbindw) install_jmp((void*)g_real_mbindw, (void*)my_MessageBoxIndirectW, g_orig_mbindw);
-    logf("HOOKS INSTALLED mbw=%p mbexw=%p mbindw=%p\n",
-         (void*)g_real_mbw, (void*)g_real_mbexw, (void*)g_real_mbindw);
+    g_mbw = (PFN_MessageBoxW)GetProcAddress(u, "MessageBoxW");
+    g_mbexw = (PFN_MessageBoxExW)GetProcAddress(u, "MessageBoxExW");
+    g_mbindw = (PFN_MessageBoxIndirectW)GetProcAddress(u, "MessageBoxIndirectW");
+    g_mba = (PFN_MessageBoxA)GetProcAddress(u, "MessageBoxA");
+    g_mbexa = (PFN_MessageBoxExA)GetProcAddress(u, "MessageBoxExA");
+    g_mbinda = (PFN_MessageBoxIndirectA)GetProcAddress(u, "MessageBoxIndirectA");
+    if (g_mbw) install_jmp((void*)g_mbw, (void*)my_mbw, g_o_mbw);
+    if (g_mbexw) install_jmp((void*)g_mbexw, (void*)my_mbexw, g_o_mbexw);
+    if (g_mbindw) install_jmp((void*)g_mbindw, (void*)my_mbindw, g_o_mbindw);
+    if (g_mba) install_jmp((void*)g_mba, (void*)my_mba, g_o_mba);
+    if (g_mbexa) install_jmp((void*)g_mbexa, (void*)my_mbexa, g_o_mbexa);
+    if (g_mbinda) install_jmp((void*)g_mbinda, (void*)my_mbinda, g_o_mbinda);
+    logf("HOOKS INSTALLED mbw=%p mba=%p\n", (void*)g_mbw, (void*)g_mba);
 }
 
 BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {
     (void)h; (void)reserved;
-    if (reason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        DeleteFileA("C:\\Users\\Hasee\\AppData\\Local\\Temp\\zp_probe.log");
-        init_hooks();
-    }
     return TRUE;
 }
