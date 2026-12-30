@@ -43,6 +43,27 @@ static void wstr_to_utf8(LPCWSTR s, char *out, size_t cap) {
     out[cap - 1] = 0;
 }
 
+static void dump_code(DWORD addr, int before, int after) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery((void*)addr, &mbi, sizeof(mbi))) return;
+    logf("  REGION @%08X base=%p size=%08X protect=%08X\n",
+         addr, mbi.AllocationBase, mbi.RegionSize, mbi.Protect);
+    DWORD start = addr - before;
+    DWORD len = before + after;
+    BYTE *buf = (BYTE*)malloc(len);
+    if (!buf) return;
+    if (IsBadReadPtr((void*)start, len)) { free(buf); return; }
+    memcpy(buf, (void*)start, len);
+    for (DWORD i = 0; i < len; i += 16) {
+        char line[128]; int p = 0;
+        p += sprintf(line + p, "    %08X: ", start + i);
+        for (DWORD j = 0; j < 16 && i + j < len; j++)
+            p += sprintf(line + p, "%02X ", buf[i + j]);
+        logf("%s\n", line);
+    }
+    free(buf);
+}
+
 __declspec(naked) static void get_frame(DWORD *out_ebp, DWORD *out_esp) {
     __asm {
         mov eax, [esp+4]
@@ -64,6 +85,7 @@ static void dump_stack(const char *tag) {
         DWORD ret = *(DWORD*)(ebp + 4);
         if (!next || !ret || next <= ebp) break;
         logf("  FRAME[%d] ret=%08X next=%08X\n", i, ret, next);
+        if (i == 0 || i == 13 || i == 14) dump_code(ret, 0x30, 0x60);
         ebp = next;
     }
     DWORD *p = (DWORD*)esp;
