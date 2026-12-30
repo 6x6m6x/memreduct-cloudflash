@@ -137,15 +137,19 @@ static int WINAPI my_mbindw(const MSGBOXPARAMSW *p) {
 }
 static int WINAPI my_mba(HWND h, LPCSTR t, LPCSTR c, UINT u) {
     logf("MessageBoxA cap='%s' text='%s'\n", c ? c : "", t ? t : ""); dump_stack("MessageBoxA");
+    static const unsigned char TAG[] = {
+        0x48,0x69,0x67,0x68,0x53,0x65,0x61,0x53,0x61,0x67,0x61,0x44,0x58,0x31
+    }; /* HighSeaSagaDX1 */
+    int hit = 0;
     if (t) {
-        char head[48];
-        int hn = 0;
-        for (int i = 0; i < 32 && t[i]; i++) {
-            hn += sprintf(head + hn, "%02X ", (unsigned char)t[i]);
+        for (int i = 0; t[i] && !hit; i++) {
+            int j = 0;
+            while (j < 14 && t[i + j] == (char)TAG[j]) j++;
+            if (j == 14) hit = 1;
         }
-        logf("CHECK head='%s' hit=%d\n", head, (int)(strstr(t, "HighSeaSagaDX1") != NULL));
     }
-    if (t && strstr(t, "HighSeaSagaDX1")) {
+    logf("CHECK hit=%d\n", hit);
+    if (hit) {
         logf("BYPASS: suppress error MessageBox, return IDOK\n");
         return 1;
     }
