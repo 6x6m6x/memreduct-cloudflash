@@ -85,9 +85,13 @@ static LONG WINAPI my_regquery(HKEY key, LPCWSTR name, LPDWORD type, LPDWORD dat
 static HWND WINAPI my_createwin(DWORD ex, LPCWSTR cls, LPCWSTR name, DWORD st,
                                 int x, int y, int w, int h, HWND parent, HMENU menu,
                                 HINSTANCE inst, LPVOID param) {
-    if (cls && (wcsstr(cls, L"#32770") != NULL)) {
-        log_w("CREATEWND CLS ", cls);
-        log_w("CREATEWND NAME ", name);
+    if ((DWORD)cls > 0x10000) {
+        __try {
+            if (wcsstr(cls, L"#32770") != NULL) {
+                log_w("CREATEWND CLS ", cls);
+                log_w("CREATEWND NAME ", name);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
     call_orig_rehook(g_createwin, my_createwin, g_o_createwin);
     HWND r = g_createwin(ex, cls, name, st, x, y, w, h, parent, menu, inst, param);
