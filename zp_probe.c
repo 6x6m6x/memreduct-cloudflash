@@ -137,6 +137,16 @@ static int WINAPI my_mbindw(const MSGBOXPARAMSW *p) {
 }
 static int WINAPI my_mba(HWND h, LPCSTR t, LPCSTR c, UINT u) {
     logf("MessageBoxA cap='%s' text='%s'\n", c ? c : "", t ? t : ""); dump_stack("MessageBoxA");
+    if (t && strstr(t, "HighSeaSagaDX1")) {
+        /* Suppress registration failure dialog and close the unregistered dialog */
+        HWND dlg = FindWindowW(L"#32770", L"\u5C1A\u672A\u6CE8\u518C");
+        if (dlg) {
+            logf("BYPASS: closing unregistered dialog %p\n", (void*)dlg);
+            PostMessageW(dlg, WM_CLOSE, 0, 0);
+        }
+        logf("BYPASS: suppress error MessageBox, return IDOK\n");
+        return 1;
+    }
     DWORD op; VirtualProtect((void*)g_mba, 5, PAGE_EXECUTE_READWRITE, &op);
     memcpy((void*)g_mba, g_o_mba, 5); VirtualProtect((void*)g_mba, 5, op, &op);
     int r = g_mba(h, t, c, u);
