@@ -137,13 +137,15 @@ static int WINAPI my_mbindw(const MSGBOXPARAMSW *p) {
 }
 static int WINAPI my_mba(HWND h, LPCSTR t, LPCSTR c, UINT u) {
     logf("MessageBoxA cap='%s' text='%s'\n", c ? c : "", t ? t : ""); dump_stack("MessageBoxA");
-    if (t && strstr(t, "HighSeaSagaDX1")) {
-        /* Suppress registration failure dialog and close the unregistered dialog */
-        HWND dlg = FindWindowW(L"#32770", L"\u5C1A\u672A\u6CE8\u518C");
-        if (dlg) {
-            logf("BYPASS: closing unregistered dialog %p\n", (void*)dlg);
-            PostMessageW(dlg, WM_CLOSE, 0, 0);
+    if (t) {
+        char head[48];
+        int hn = 0;
+        for (int i = 0; i < 32 && t[i]; i++) {
+            hn += sprintf(head + hn, "%02X ", (unsigned char)t[i]);
         }
+        logf("CHECK head='%s' hit=%d\n", head, (int)(strstr(t, "HighSeaSagaDX1") != NULL));
+    }
+    if (t && strstr(t, "HighSeaSagaDX1")) {
         logf("BYPASS: suppress error MessageBox, return IDOK\n");
         return 1;
     }
@@ -178,6 +180,48 @@ static int WINAPI my_mbinda(const MSGBOXPARAMSA *p) {
     return r;
 }
 
+typedef INT_PTR (WINAPI *PFN_DlgParamW)(HINSTANCE, LPCWSTR, HWND, DLGPROC, LPARAM);
+typedef INT_PTR (WINAPI *PFN_DlgIndW)(HINSTANCE, LPCDLGTEMPLATEW, HWND, DLGPROC, LPARAM);
+typedef HWND (WINAPI *PFN_CreateIndW)(HINSTANCE, LPCDLGTEMPLATEW, HWND, DLGPROC, LPARAM);
+static PFN_DlgParamW g_dlgparam = NULL;
+static PFN_DlgIndW g_dlgind = NULL;
+static PFN_CreateIndW g_createind = NULL;
+static BYTE g_o_dlgparam[5], g_o_dlgind[5], g_o_createind[5];
+
+static INT_PTR WINAPI my_dlgparam(HINSTANCE h, LPCWSTR t, HWND p, DLGPROC cb, LPARAM lp) {
+    logf("DialogBoxParamW tpl=%p owner=%p lp=%08X\n", (void*)t, (void*)p, (DWORD)lp);
+    dump_stack("DialogBoxParamW");
+    DWORD op; VirtualProtect((void*)g_dlgparam, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_dlgparam, g_o_dlgparam, 5); VirtualProtect((void*)g_dlgparam, 5, op, &op);
+    INT_PTR r = g_dlgparam(h, t, p, cb, lp);
+    VirtualProtect((void*)g_dlgparam, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_dlgparam = 0xE9; *(DWORD*)((BYTE*)g_dlgparam + 1) = (DWORD)my_dlgparam - (DWORD)g_dlgparam - 5;
+    VirtualProtect((void*)g_dlgparam, 5, op, &op);
+    return r;
+}
+static INT_PTR WINAPI my_dlgind(HINSTANCE h, LPCDLGTEMPLATEW t, HWND p, DLGPROC cb, LPARAM lp) {
+    logf("DialogBoxIndirectParamW tpl=%p owner=%p lp=%08X\n", (void*)t, (void*)p, (DWORD)lp);
+    dump_stack("DialogBoxIndirectParamW");
+    DWORD op; VirtualProtect((void*)g_dlgind, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_dlgind, g_o_dlgind, 5); VirtualProtect((void*)g_dlgind, 5, op, &op);
+    INT_PTR r = g_dlgind(h, t, p, cb, lp);
+    VirtualProtect((void*)g_dlgind, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_dlgind = 0xE9; *(DWORD*)((BYTE*)g_dlgind + 1) = (DWORD)my_dlgind - (DWORD)g_dlgind - 5;
+    VirtualProtect((void*)g_dlgind, 5, op, &op);
+    return r;
+}
+static HWND WINAPI my_createind(HINSTANCE h, LPCDLGTEMPLATEW t, HWND p, DLGPROC cb, LPARAM lp) {
+    logf("CreateDialogIndirectParamW tpl=%p owner=%p lp=%08X\n", (void*)t, (void*)p, (DWORD)lp);
+    dump_stack("CreateDialogIndirectParamW");
+    DWORD op; VirtualProtect((void*)g_createind, 5, PAGE_EXECUTE_READWRITE, &op);
+    memcpy((void*)g_createind, g_o_createind, 5); VirtualProtect((void*)g_createind, 5, op, &op);
+    HWND r = g_createind(h, t, p, cb, lp);
+    VirtualProtect((void*)g_createind, 5, PAGE_EXECUTE_READWRITE, &op);
+    *(BYTE*)g_createind = 0xE9; *(DWORD*)((BYTE*)g_createind + 1) = (DWORD)my_createind - (DWORD)g_createind - 5;
+    VirtualProtect((void*)g_createind, 5, op, &op);
+    return r;
+}
+
 static void install_jmp(void *target, void *detour, BYTE *orig) {
     memcpy(orig, target, 5);
     DWORD op;
@@ -205,7 +249,13 @@ __declspec(dllexport) void StartProbe(void) {
     if (g_mba) install_jmp((void*)g_mba, (void*)my_mba, g_o_mba);
     if (g_mbexa) install_jmp((void*)g_mbexa, (void*)my_mbexa, g_o_mbexa);
     if (g_mbinda) install_jmp((void*)g_mbinda, (void*)my_mbinda, g_o_mbinda);
-    logf("HOOKS INSTALLED mbw=%p mba=%p\n", (void*)g_mbw, (void*)g_mba);
+    g_dlgparam = (PFN_DlgParamW)GetProcAddress(u, "DialogBoxParamW");
+    g_dlgind = (PFN_DlgIndW)GetProcAddress(u, "DialogBoxIndirectParamW");
+    g_createind = (PFN_CreateIndW)GetProcAddress(u, "CreateDialogIndirectParamW");
+    if (g_dlgparam) install_jmp((void*)g_dlgparam, (void*)my_dlgparam, g_o_dlgparam);
+    if (g_dlgind) install_jmp((void*)g_dlgind, (void*)my_dlgind, g_o_dlgind);
+    if (g_createind) install_jmp((void*)g_createind, (void*)my_createind, g_o_createind);
+    logf("HOOKS INSTALLED mbw=%p mba=%p dlgind=%p\n", (void*)g_mbw, (void*)g_mba, (void*)g_dlgind);
 }
 
 BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID reserved) {
