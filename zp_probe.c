@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#pragma comment(linker, "/export:WNetGetConnectionW=real_WNetGetConnectionW")
+#pragma comment(linker, "/export:WNetGetConnectionW=_real_WNetGetConnectionW@12")
 
 typedef DWORD (WINAPI *PFN_WNetGetConnectionW)(LPCWSTR, LPWSTR, LPDWORD);
 static PFN_WNetGetConnectionW g_real_wnet = NULL;
