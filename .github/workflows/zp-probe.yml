@@ -45,10 +45,10 @@ jobs:
           mkdir zpbuild
           cl /nologo /O2 /LD /W3 zp_probe.c /Fe:zpbuild\mpr.dll /Fo:zpbuild\ /link kernel32.lib user32.lib
           if %ERRORLEVEL% neq 0 exit /b %ERRORLEVEL%
-          copy /Y zpbuild\mpr.dll zp_probe_mpr.dll
+          copy /Y zpbuild\mpr.dll zp_probe.dll
 
       - uses: actions/upload-artifact@v4
         with:
-          name: zp_probe_mpr
-          path: zp_probe_mpr.dll
+          name: zp_probe
+          path: zp_probe.dll
           if-no-files-found: error
